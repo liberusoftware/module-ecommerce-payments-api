@@ -2,6 +2,7 @@
 
 namespace Liberu\Ecommerce\Payments\Api\Http\Controllers;
 
+use DateTimeInterface;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -395,9 +396,12 @@ class MachineController extends Controller
      * settlement file cut by date reconciles against the day the money moved
      * rather than the day the callback arrived.
      *
+     * The return type is the interface rather than a concrete clock, because the
+     * value handed back is immutable and the mutable class does not accept it.
+     *
      * @param  array<string, mixed>  $input
      */
-    private function moment(array $input, string $key): ?Carbon
+    private function moment(array $input, string $key): ?DateTimeInterface
     {
         return isset($input[$key]) ? Carbon::parse((string) $input[$key])->toImmutable() : null;
     }
