@@ -1,0 +1,1582 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Ecommerce Payments API",
+    "version": "0.1.0",
+    "summary": "Writing down what a provider said about money — with a shopper's reach limited to reading, recording behind a machine grant, and sending money back behind a third grant again.",
+    "description": "A fragment, not a whole document: this package presents one module and a host merges this into whatever else it serves.\n\n**The module records; it does not move money.** It owns the state machine, the amounts, the evidence and the reconciliation, and it never makes a network call. A gateway is a string it has no opinion about; there is no SDK, no HTTP client and no signature scheme in it or in this package. Something outside talks to a provider and posts the answer here, carrying the provider's own reference — the module refuses to invent one, because a reference it minted would look exactly as real and reconcile against nothing.\n\n**There is no ingress route for a provider to post to, and that is a decision rather than an omission.** A provider sends a provider-shaped body signed a provider-specific way, so an endpoint here could only ever be reached by a host-owned translator — and a host that is already translating and already verifying is one in-process call from the module's own action. What that endpoint would actually be is a publicly routable URL, named after webhooks, unable to verify anything. So instead the machine group is honest about being a machine credential's surface: authenticated, scoped, and refusing to record anything that does not name a verifier from a list the deployment wrote. **That list ships empty.** A guard that opened on an unconfigured input would be pointing the wrong way.\n\n**A payment cannot be opened over HTTP.** There is no create operation in any group. The module's policy answers false to `create` permanently: a payment is opened from an intent the host builds in-process, before it has talked to anybody, so that a provider which answers slowly still has a row for a callback to land on. There is no update and no delete either — the movements table is what an accountant reconciles against a bank, and an operator who needs a correction records another movement.\n\n**A shopper can cause nothing.** The customer group is two reads. There is no `payments:customer.write` scope in this package at all, so there is no credential a shopper could be over-issued that reaches a movement. Authorising, capturing, voiding, refunding and recording a failure are each refused, and each is refused three times over: no route, no scope, and the module's own policy.\n\n**Three pairs of opposite refusals, and none of them is flattened here.** A decline is `402` and permanent; a gateway that did not answer is `503` with `Retry-After` and **the payment has not moved**. A void against money that has moved is `409` and says to use a refund; a refund against money that never moved is `409` and says to use a void. A missing provider reference is `422`; a **duplicate** one is `200`, because it is a redelivered callback and a provider stops redelivering when it gets a 2xx.\n\n**Money is an object, always.** `{\"minor\": 1999, \"currency\": \"GBP\", \"exponent\": 2, \"decimal\": \"19.99\"}`, with `decimal` a string. There is no floating point value anywhere in this document, including in its examples, because a JSON number `19.99` is a float the moment it is parsed on the far side of the wire.\n\n**No schema here binds a card number.** Not to validate one, not to truncate one, not to refuse one helpfully. Tokenisation happens between a client and a provider; what reaches a server is a token, and the module holds no card data at all — its instruments table has no text, JSON or blob column to put one in.",
+    "contact": {
+      "name": "Liberu Software"
+    },
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    }
+  },
+  "servers": [
+    {
+      "url": "/{prefix}/{version}",
+      "description": "Wherever the host mounted the groups. Both segments are configuration.",
+      "variables": {
+        "prefix": {
+          "default": "api",
+          "description": "`payments-api.prefix`."
+        },
+        "version": {
+          "default": "v1",
+          "description": "`payments-api.version`. Route names carry the same segment."
+        }
+      }
+    }
+  ],
+  "tags": [
+    {
+      "name": "Shopper",
+      "description": "Two reads and no write of any kind."
+    },
+    {
+      "name": "Operator",
+      "description": "The queue, one payment, and the module's own clock."
+    },
+    {
+      "name": "Machine",
+      "description": "Writing down what a provider said. Sending money back is a separate grant."
+    }
+  ],
+  "x-liberu-transitions": {
+    "pending": [
+      "authorized",
+      "captured",
+      "failed"
+    ],
+    "authorized": [
+      "captured",
+      "voided",
+      "expired",
+      "failed"
+    ],
+    "captured": [
+      "refunded"
+    ],
+    "voided": [],
+    "refunded": [],
+    "expired": [],
+    "failed": []
+  },
+  "x-liberu-ingress": {
+    "publishes_provider_endpoint": false,
+    "reason": "A signed, provider-shaped body can only be understood by something that knows the provider, and this package must not be that thing. See docs/domain.md section 2.",
+    "verification": "payments-api.verifiers, which ships empty and admits nothing until a deployment writes a name down."
+  },
+  "paths": {
+    "/payments": {
+      "get": {
+        "operationId": "payments.customer.index",
+        "summary": "The payments on my order",
+        "description": "Every payment against the order the host resolved for this shopper, newest first. Several is ordinary rather than exceptional: a failed attempt and a successful retry are two rows, and so are a deposit and a balance.\n\nWhose payments these are is resolved by the deployment's own middleware before the request arrives and is never taken from the caller — a body or a query naming a customer would be a shopper reading somebody else's payments. A deployment that resolves neither value publishes a surface that answers 403 to everything, which is the safe direction to fail in.\n\n**Nothing in this group writes.** There is no `payments:customer.write` scope in this package at all, so there is no credential a shopper could be over-issued that reaches a movement.",
+        "tags": [
+          "Shopper"
+        ],
+        "deprecated": false,
+        "x-liberu-deprecation": {
+          "since": null,
+          "sunset": null,
+          "successor": null
+        },
+        "x-liberu-route-group": "customer",
+        "x-liberu-anonymous": false,
+        "security": [
+          {
+            "paymentsToken": [
+              "payments:customer.read"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The shopper's payments on that order.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CustomerPayment"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/payments/{reference}": {
+      "get": {
+        "operationId": "payments.customer.show",
+        "summary": "One of my payments",
+        "description": "One payment, narrowed to the shopper the host resolved by a bound comparison — a payment filed under nobody is nobody's to read.\n\n**Every way this can fail produces the same answer**, byte for byte: a reference that names no payment, one that names another shopper's, one that names another team's. The reference is minted from the CSPRNG and treated as close enough to a credential to be one; a differing answer would turn it into an oracle.",
+        "tags": [
+          "Shopper"
+        ],
+        "deprecated": false,
+        "x-liberu-deprecation": {
+          "since": null,
+          "sunset": null,
+          "successor": null
+        },
+        "x-liberu-route-group": "customer",
+        "x-liberu-anonymous": false,
+        "security": [
+          {
+            "paymentsToken": [
+              "payments:customer.read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Reference"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The payment, as the shopper sees it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/CustomerPayment"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/staff/payments": {
+      "get": {
+        "operationId": "payments.staff.index",
+        "summary": "The payments still capable of moving money",
+        "description": "The operator's queue, in the actor's own team. The team is the actor's own and never a parameter; `store_id` narrows within it and cannot widen past it, and an actor in no team is refused before any query runs — so no read ever falls back to \"all teams\".\n\nThis is the only listing published. The module has several other queries, and none of them is scoped to a tenant, because the sweeps and panels that use them already know theirs. Exposing one would make this package a second place the tenancy rule is written, and the first mistake in a second copy of a tenancy rule is a cross-tenant listing.",
+        "tags": [
+          "Operator"
+        ],
+        "deprecated": false,
+        "x-liberu-deprecation": {
+          "since": null,
+          "sunset": null,
+          "successor": null
+        },
+        "x-liberu-route-group": "staff",
+        "x-liberu-anonymous": false,
+        "security": [
+          {
+            "paymentsToken": [
+              "payments:staff.read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "store_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Narrows within the actor's team. It cannot widen past it."
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Page size, validated against `payments-api.pagination.max_per_page`."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of payments, in Laravel's paginator envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Payment"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/staff/payments/{reference}": {
+      "get": {
+        "operationId": "payments.staff.show",
+        "summary": "One payment, in full",
+        "description": "Everything the module publishes about one payment, including the movements and the verifier named on each of them. A payment another team owns answers exactly as one that does not exist.",
+        "tags": [
+          "Operator"
+        ],
+        "deprecated": false,
+        "x-liberu-deprecation": {
+          "since": null,
+          "sunset": null,
+          "successor": null
+        },
+        "x-liberu-route-group": "staff",
+        "x-liberu-anonymous": false,
+        "security": [
+          {
+            "paymentsToken": [
+              "payments:staff.read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Reference"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The payment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Payment"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/staff/payments/{reference}/expiry": {
+      "post": {
+        "operationId": "payments.staff.expire",
+        "summary": "Mark a hold that has run out as expired",
+        "description": "**The only state change in this package that carries no provider reference and no verifier**, which is exactly why it belongs to an operator rather than to a machine. Every other write here is a report about something a provider did; a lapsed authorization is not a report at all — nothing happened, the hold simply stopped existing, and the module works that out from its own clock.\n\nNo body, because there is nothing to say. A hold that has **not** run out is refused with a 409: marking a live authorization expired would record that a provider released funds when nobody asked it to, and six weeks later the two facts read identically to whoever is working out why a shopper's money was held for a fortnight. An operator who wants a live hold released wants a void.\n\n200 rather than 201: nothing was created, a fact was acknowledged.",
+        "tags": [
+          "Operator"
+        ],
+        "deprecated": false,
+        "x-liberu-deprecation": {
+          "since": null,
+          "sunset": null,
+          "successor": null
+        },
+        "x-liberu-route-group": "staff",
+        "x-liberu-anonymous": false,
+        "security": [
+          {
+            "paymentsToken": [
+              "payments:staff.write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Reference"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The payment, now expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Payment"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/machine/payments/{reference}/authorizations": {
+      "post": {
+        "operationId": "payments.machine.authorize",
+        "summary": "Record that a provider is holding funds",
+        "description": "**Record, not authorize.** Something outside this package talked to a provider and is writing down what it said. Nothing on this route causes a payment to be taken, and there is no gateway, no SDK and no signature scheme anywhere in it.\n\nAuthorizing more than the payment was opened for is refused rather than clamped: a hold larger than the amount agreed is a different payment, and this module will not decide which of the two figures was the mistake.",
+        "tags": [
+          "Machine"
+        ],
+        "deprecated": false,
+        "x-liberu-deprecation": {
+          "since": null,
+          "sunset": null,
+          "successor": null
+        },
+        "x-liberu-route-group": "machine",
+        "x-liberu-anonymous": false,
+        "security": [
+          {
+            "paymentsToken": [
+              "payments:machine.write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Reference"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorizationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The payment, now holding funds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Payment"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "200": {
+            "$ref": "#/components/responses/AlreadyRecorded"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "402": {
+            "$ref": "#/components/responses/Declined"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/GatewayUnavailable"
+          }
+        }
+      }
+    },
+    "/machine/payments/{reference}/captures": {
+      "post": {
+        "operationId": "payments.machine.capture",
+        "summary": "Record that money moved",
+        "description": "**Record, not capture.** This is also the confirmation a checkout cannot perform: a checkout records a tender at `pending` with a server-computed amount and says in its own documentation that only a server-side confirmation can settle it. Neither module imports the other; what crosses is a tender id and a number.\n\nThe hold is checked against **the clock, not the status** — a payment can be `authorized` and uncapturable because the hold ran out at four this morning and no sweep has caught it. A second partial capture re-stamps nothing, because a self-transition is refused.",
+        "tags": [
+          "Machine"
+        ],
+        "deprecated": false,
+        "x-liberu-deprecation": {
+          "since": null,
+          "sunset": null,
+          "successor": null
+        },
+        "x-liberu-route-group": "machine",
+        "x-liberu-anonymous": false,
+        "security": [
+          {
+            "paymentsToken": [
+              "payments:machine.write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Reference"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptureRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The payment, with the capture recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Payment"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "200": {
+            "$ref": "#/components/responses/AlreadyRecorded"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "402": {
+            "$ref": "#/components/responses/Declined"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/GatewayUnavailable"
+          }
+        }
+      }
+    },
+    "/machine/payments/{reference}/voids": {
+      "post": {
+        "operationId": "payments.machine.void",
+        "summary": "Record that a hold was released",
+        "description": "**A void is not a refund.** A void releases funds nobody has spent: free, immediate, invisible on a shopper's statement. A refund sends back money that has already left: a fee, several days, two lines on the statement. A surface offering one button called \"cancel\" for both would be lying about whichever one it did not mean, so there are two routes, two grants, and two refusals that each name the other operation.\n\nAnything captured closes the window, and the refusal says to use a refund instead.",
+        "tags": [
+          "Machine"
+        ],
+        "deprecated": false,
+        "x-liberu-deprecation": {
+          "since": null,
+          "sunset": null,
+          "successor": null
+        },
+        "x-liberu-route-group": "machine",
+        "x-liberu-anonymous": false,
+        "security": [
+          {
+            "paymentsToken": [
+              "payments:machine.write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Reference"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoidRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The payment, now voided.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Payment"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "200": {
+            "$ref": "#/components/responses/AlreadyRecorded"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "402": {
+            "$ref": "#/components/responses/Declined"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/GatewayUnavailable"
+          }
+        }
+      }
+    },
+    "/machine/payments/{reference}/failures": {
+      "post": {
+        "operationId": "payments.machine.fail",
+        "summary": "Record that an attempt went wrong, and which way",
+        "description": "The two opposite conditions, and the difference is behavioural. `declined` settles the payment as `failed`; `unavailable` **leaves it exactly where it was**, because nothing is known about an attempt that got no answer and settling it would abandon a payment the shopper may already have been charged for.\n\n200 rather than 201: nothing was created. A failure is a fact about an attempt, not about money, and no movement row is written for it — putting one there would make every sum have to know which rows to skip.",
+        "tags": [
+          "Machine"
+        ],
+        "deprecated": false,
+        "x-liberu-deprecation": {
+          "since": null,
+          "sunset": null,
+          "successor": null
+        },
+        "x-liberu-route-group": "machine",
+        "x-liberu-anonymous": false,
+        "security": [
+          {
+            "paymentsToken": [
+              "payments:machine.write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Reference"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FailureRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/AlreadyRecorded"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "402": {
+            "$ref": "#/components/responses/Declined"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/GatewayUnavailable"
+          }
+        }
+      }
+    },
+    "/machine/payments/{reference}/refunds": {
+      "post": {
+        "operationId": "payments.refunds.record",
+        "summary": "Record that money went back",
+        "description": "**The one operation with a grant of its own.** `payments:refunds.write` is not part of `payments:machine.write` and not part of the operator grant either: recording that money arrived and recording that money left are different-sized mistakes, and a deployment that wants one credential for both now has to say so rather than get it by default. The route is named outside the machine segment precisely so the name-derived scope rule keeps them apart.\n\nRefunding a hold is the mistake the pair exists to prevent, and it is refused by name with a 409 that says to use a void. Over-refunding is refused rather than clamped, and the ceiling is captured less already-refunded, so several partial refunds add up correctly.\n\nThe payment becomes `refunded` only when everything captured has gone back. A partial refund leaves it `captured`, because progress is not a status.",
+        "tags": [
+          "Machine"
+        ],
+        "deprecated": false,
+        "x-liberu-deprecation": {
+          "since": null,
+          "sunset": null,
+          "successor": null
+        },
+        "x-liberu-route-group": "machine",
+        "x-liberu-anonymous": false,
+        "security": [
+          {
+            "paymentsToken": [
+              "payments:refunds.write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Reference"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefundRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The payment, with the refund recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Payment"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "200": {
+            "$ref": "#/components/responses/AlreadyRecorded"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "402": {
+            "$ref": "#/components/responses/Declined"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/GatewayUnavailable"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "paymentsToken": {
+        "type": "oauth2",
+        "description": "Whatever the host's actor answers to `tokenCan()` — Sanctum abilities, Passport scopes, or an implementation of the deployment's own. A first-party caller with a session carries no scope list at all and is governed by the module's policy alone.\n\nThe scope check is a narrowing and never a widening: the policy still decides on every operation, and a token carrying every scope gets exactly the access its owner has.",
+        "flows": {
+          "clientCredentials": {
+            "tokenUrl": "/oauth/token",
+            "scopes": {
+              "payments:customer.read": "Read the payments the host has resolved this shopper as owning. The whole of a shopper's grant — there is no write counterpart.",
+              "payments:staff.read": "Read the operator queue, and any payment in the actor's team.",
+              "payments:staff.write": "Mark a lapsed hold expired. Not recording, and not money.",
+              "payments:machine.write": "Record an authorization, a capture, a void or a failure. Not a refund.",
+              "payments:refunds.write": "Write down that money went back. Deliberately separate from every other grant."
+            }
+          }
+        }
+      }
+    },
+    "parameters": {
+      "Reference": {
+        "name": "reference",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]{1,32}$"
+        },
+        "description": "The payment's reference. `PAY-` and sixteen hex characters, minted by the module from the CSPRNG. A client never chooses one, and every failed lookup answers identically."
+      }
+    },
+    "schemas": {
+      "Money": {
+        "type": "object",
+        "description": "One amount. The minor units are the truth; the exponent is what lets a consumer render them without a currency table; the decimal is there so nobody on the far side has to divide, because dividing is where the float comes back.",
+        "required": [
+          "minor",
+          "currency",
+          "exponent",
+          "decimal"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "minor": {
+            "type": "integer",
+            "description": "An integer count of the currency's smallest unit."
+          },
+          "currency": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 3
+          },
+          "exponent": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "decimal": {
+            "type": "string",
+            "description": "A **string**, always. A JSON number is a float in most parsers and 19.99 does not exist as one. There is no floating point value anywhere in this document, including in its examples."
+          }
+        },
+        "examples": [
+          {
+            "minor": 1999,
+            "currency": "GBP",
+            "exponent": 2,
+            "decimal": "19.99"
+          }
+        ]
+      },
+      "PaymentStatus": {
+        "type": "string",
+        "description": "Seven states, and the eight legal moves between them are published at the root of this document as `x-liberu-transitions`. Everything else is refused and writes nothing — including all seven self-transitions, because a redelivered provider callback must not re-stamp the moment money moved.\n\n`authorized` and `captured` are separate on purpose: a hold keeps somebody else's money aside and expires, a capture moves it. Modelling them as one state loses the expiry, which is the most useful thing this module knows.\n\nProgress is not a status. A partial capture and a partial refund move nothing; `refunded` is reached only when everything captured has gone back.",
+        "enum": [
+          "pending",
+          "authorized",
+          "captured",
+          "voided",
+          "refunded",
+          "expired",
+          "failed"
+        ]
+      },
+      "MovementKind": {
+        "type": "string",
+        "description": "Four kinds because they are four different facts. An authorization holds funds and expires; a capture moves them; a void releases a hold nobody spent; a refund sends back money that has already left.",
+        "enum": [
+          "authorization",
+          "capture",
+          "void",
+          "refund"
+        ]
+      },
+      "FailureKind": {
+        "type": "string",
+        "description": "The pair, and it is behavioural rather than documentary. `declined` means a provider gave an answer and the answer was no: the payment is finished and every later attempt answers 402. `unavailable` means a provider gave no answer at all: **the payment does not move**, because nothing is known about that attempt and it may well have succeeded on the far side. Every later attempt inside the cool-off answers 503.",
+        "enum": [
+          "declined",
+          "unavailable"
+        ]
+      },
+      "Movement": {
+        "type": "object",
+        "description": "One thing that happened to money, with the two names that make it checkable later.",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "amount",
+          "reference",
+          "verified_by",
+          "source",
+          "source_reference",
+          "expires_at",
+          "occurred_at",
+          "actor_id"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/MovementKind"
+          },
+          "amount": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              }
+            ],
+            "description": "What moved. A void carries the whole hold, so a settlement line has a figure to match."
+          },
+          "reference": {
+            "type": "string",
+            "description": "The provider's own identifier for this movement, unparsed. It is what a settlement file is indexed by and the only handle a support ticket has, which is exactly why the module refuses to invent one."
+          },
+          "verified_by": {
+            "type": "string",
+            "description": "The check that admitted this report. The column is not-null in the module because it verifies nothing itself, so an incident can ask which door every capture came through and get an answer per row."
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The decision this movement carries out, as a short slug the host chooses. Never interpreted."
+          },
+          "source_reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whatever the system that made that decision calls the row. Never interpreted."
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When a hold lapses. Present on an authorization and null on everything else.",
+            "format": "date-time"
+          },
+          "occurred_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the provider says it happened, which is not always when the callback arrived.",
+            "format": "date-time"
+          },
+          "actor_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Whoever was authenticated when the row was written. Null for a non-numeric identifier rather than a number naming somebody else."
+          }
+        }
+      },
+      "Payment": {
+        "type": "object",
+        "description": "The payment as an operator and as an integration see it. **No row id anywhere**: the reference is the public handle, and publishing an incrementing id would hand back the enumeration the reference exists to avoid.\n\nAll five sums are the module's, computed over the movement rows every time. None of them is a stored column and none is computed here — a second implementation of the arithmetic is the one a report eventually gets cut from.",
+        "additionalProperties": false,
+        "required": [
+          "reference",
+          "status",
+          "gateway",
+          "order_id",
+          "checkout_session_id",
+          "tender_id",
+          "team_id",
+          "store_id",
+          "customer_id",
+          "amount",
+          "authorized",
+          "captured",
+          "refunded",
+          "settled",
+          "capturable",
+          "authorization_expires_at",
+          "failure_kind",
+          "failure_code",
+          "instrument",
+          "movements"
+        ],
+        "properties": {
+          "reference": {
+            "type": "string",
+            "description": "`PAY-` and sixteen hex characters from the CSPRNG. Never chosen by a client."
+          },
+          "status": {
+            "$ref": "#/components/schemas/PaymentStatus"
+          },
+          "gateway": {
+            "type": "string",
+            "description": "A string this module has no opinion about. It is indexed, copied onto events and never interpreted; there is no gateway list, no credential and no provider name anywhere in the module or in this package."
+          },
+          "order_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "An identifier owned by whatever owns orders. No foreign key, no lookup, and that module need not be installed."
+          },
+          "checkout_session_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Likewise."
+          },
+          "tender_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Likewise. A checkout records a tender it cannot settle; a capture here is the confirmation it cannot perform."
+          },
+          "team_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "store_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "customer_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "amount": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              }
+            ],
+            "description": "What somebody agreed to pay. Not a total of anything, which is why a hold larger than it is refused."
+          },
+          "authorized": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              }
+            ],
+            "description": "Everything ever placed on hold."
+          },
+          "captured": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              }
+            ],
+            "description": "Everything taken, across every partial capture."
+          },
+          "refunded": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              }
+            ],
+            "description": "Everything sent back, across every partial refund."
+          },
+          "settled": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              }
+            ],
+            "description": "What the merchant is actually holding: captured less refunded. This is the figure an order is marked paid from."
+          },
+          "capturable": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              }
+            ],
+            "description": "What may still be taken. The hold if there is one, and the amount agreed if there is not."
+          },
+          "authorization_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the hold lapses. The most useful column in the module: it is what says which of today's holds will be worthless tomorrow morning.",
+            "format": "date-time"
+          },
+          "failure_kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FailureKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failure_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A slug, at most sixty-four characters. It is what travels onto events and into a group-by. The provider's own sentence is stored by the module for a human with a database console and is published nowhere, here or anywhere else."
+          },
+          "instrument": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The stored tender's display string, built from a brand and four digits. There is no fuller version of this available, by design: the module holds no card data at all."
+          },
+          "movements": {
+            "type": "array",
+            "description": "The evidence, oldest first. Every sum above is derived from these.",
+            "items": {
+              "$ref": "#/components/schemas/Movement"
+            }
+          }
+        }
+      },
+      "CustomerPayment": {
+        "type": "object",
+        "description": "The shopper's view. Not the operator's response with fields blanked — a different set of fields built by a different method, so that adding something to the operator's view cannot leak it to a shopper by default.\n\nAbsent, and each for its own reason: the gateway, because it is merchant infrastructure a shopper cannot act on; the movements, because every one carries a provider's handle and the name of a check; the tenant and the store; the shopper's own identifier echoed back; and **anything at all about a failure**. That last is a decision. A decline and a gateway that did not answer are different facts to an operator and the same apology to a shopper, and the second is the one where money may already have moved.",
+        "additionalProperties": false,
+        "required": [
+          "reference",
+          "status",
+          "order_id",
+          "amount",
+          "captured",
+          "refunded",
+          "settled",
+          "instrument"
+        ],
+        "properties": {
+          "reference": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PaymentStatus"
+          },
+          "order_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "amount": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              }
+            ],
+            "description": "What was agreed."
+          },
+          "captured": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              }
+            ],
+            "description": "What has been taken."
+          },
+          "refunded": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              }
+            ],
+            "description": "What has gone back."
+          },
+          "settled": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              }
+            ],
+            "description": "The difference, which is what the merchant is holding."
+          },
+          "instrument": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "\"Visa ending 4242\", and nothing fuller exists."
+          }
+        }
+      },
+      "AuthorizationRequest": {
+        "type": "object",
+        "description": "Write down that a provider is holding funds. `expires_at` is required, and that is the whole reason `authorized` is a state of its own: a hold with no expiry is a capture wearing an authorization's clothes.\n\n**No field here binds a card number, and none ever will.** Tokenisation happens between a client and a provider; what reaches a server is a token. A surface that accepted one in order to refuse it would already have logged it and dragged the host into PCI scope.",
+        "additionalProperties": false,
+        "required": [
+          "provider_reference",
+          "verified_by",
+          "expires_at"
+        ],
+        "properties": {
+          "amount_minor": {
+            "type": "integer",
+            "description": "An integer count of the currency's smallest unit. Send this or `amount_decimal`, never both — a body carrying both is a caller that has not decided which number it means.",
+            "minimum": 1
+          },
+          "amount_decimal": {
+            "type": "string",
+            "description": "The same amount as a decimal string, converted by string arithmetic: split on the point, pad the fraction to the currency's exponent, concatenate. No float is ever constructed, so nothing is lost. A value more precise than the currency is refused rather than rounded.",
+            "pattern": "^\\d+(?:\\.\\d+)?$",
+            "examples": [
+              "19.99"
+            ]
+          },
+          "provider_reference": {
+            "type": "string",
+            "description": "The provider's own reference for the movement. Opaque, never parsed, and **no whitespace** — a sentence typed into a reference is a sentence in an accounting export.",
+            "maxLength": 191,
+            "pattern": "^[A-Za-z0-9_.:\\/-]+$"
+          },
+          "verified_by": {
+            "type": "string",
+            "description": "The check that admitted this report, from the list in `payments-api.verifiers`. **That list ships empty**, so a deployment that opts this group in without writing a verifier down records nothing at all. This package verifies nothing; it insists the statement is made, and made from a list somebody wrote on purpose."
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "When the provider says the hold lapses. Required. A moment already past is refused with a 409 — a hold that has expired was never a hold.",
+            "format": "date-time"
+          },
+          "currency": {
+            "type": "string",
+            "description": "The payment's own currency. Sending a different one is refused rather than converted: a rate is a price with a date and a source, and inventing one puts a made-up number on somebody's statement.",
+            "minLength": 3,
+            "maxLength": 3
+          },
+          "occurred_at": {
+            "type": "string",
+            "description": "When the provider says it happened. Omit it and the module records now; send it and a settlement file cut by date reconciles against the day money moved rather than the day the callback arrived.",
+            "format": "date-time"
+          }
+        }
+      },
+      "CaptureRequest": {
+        "type": "object",
+        "description": "Write down that money moved. A partial capture is ordinary and leaves the payment `captured` with the arithmetic in the movement rows; capturing more than is held is refused rather than clamped, and asking for less works.\n\n**No field here binds a card number, and none ever will.** Tokenisation happens between a client and a provider; what reaches a server is a token. A surface that accepted one in order to refuse it would already have logged it and dragged the host into PCI scope.",
+        "additionalProperties": false,
+        "required": [
+          "provider_reference",
+          "verified_by"
+        ],
+        "properties": {
+          "amount_minor": {
+            "type": "integer",
+            "description": "An integer count of the currency's smallest unit. Send this or `amount_decimal`, never both — a body carrying both is a caller that has not decided which number it means.",
+            "minimum": 1
+          },
+          "amount_decimal": {
+            "type": "string",
+            "description": "The same amount as a decimal string, converted by string arithmetic: split on the point, pad the fraction to the currency's exponent, concatenate. No float is ever constructed, so nothing is lost. A value more precise than the currency is refused rather than rounded.",
+            "pattern": "^\\d+(?:\\.\\d+)?$",
+            "examples": [
+              "19.99"
+            ]
+          },
+          "provider_reference": {
+            "type": "string",
+            "description": "The provider's own reference for the movement. Opaque, never parsed, and **no whitespace** — a sentence typed into a reference is a sentence in an accounting export.",
+            "maxLength": 191,
+            "pattern": "^[A-Za-z0-9_.:\\/-]+$"
+          },
+          "verified_by": {
+            "type": "string",
+            "description": "The check that admitted this report, from the list in `payments-api.verifiers`. **That list ships empty**, so a deployment that opts this group in without writing a verifier down records nothing at all. This package verifies nothing; it insists the statement is made, and made from a list somebody wrote on purpose."
+          },
+          "currency": {
+            "type": "string",
+            "description": "The payment's own currency. Sending a different one is refused rather than converted: a rate is a price with a date and a source, and inventing one puts a made-up number on somebody's statement.",
+            "minLength": 3,
+            "maxLength": 3
+          },
+          "occurred_at": {
+            "type": "string",
+            "description": "When the provider says it happened. Omit it and the module records now; send it and a settlement file cut by date reconciles against the day money moved rather than the day the callback arrived.",
+            "format": "date-time"
+          },
+          "source": {
+            "type": "string",
+            "description": "The decision this movement carries out — a return, a chargeback, a goodwill credit. A short slug the host chooses and nothing here interprets.",
+            "maxLength": 32,
+            "pattern": "^[a-z0-9]+(?:[-_.][a-z0-9]+)*$"
+          },
+          "source_reference": {
+            "type": "string",
+            "description": "Whatever the system holding that decision calls the row.",
+            "maxLength": 191,
+            "pattern": "^[A-Za-z0-9_.:\\/-]+$"
+          }
+        }
+      },
+      "VoidRequest": {
+        "type": "object",
+        "description": "Write down that a hold was released. **There is no amount**, because a void releases the whole hold, which is what a void is. Reducing a hold is a void and then a fresh authorization: two facts, two rows, and the second has its own expiry.\n\n**No field here binds a card number, and none ever will.** Tokenisation happens between a client and a provider; what reaches a server is a token. A surface that accepted one in order to refuse it would already have logged it and dragged the host into PCI scope.",
+        "additionalProperties": false,
+        "required": [
+          "provider_reference",
+          "verified_by"
+        ],
+        "properties": {
+          "provider_reference": {
+            "type": "string",
+            "description": "The provider's own reference for the movement. Opaque, never parsed, and **no whitespace** — a sentence typed into a reference is a sentence in an accounting export.",
+            "maxLength": 191,
+            "pattern": "^[A-Za-z0-9_.:\\/-]+$"
+          },
+          "verified_by": {
+            "type": "string",
+            "description": "The check that admitted this report, from the list in `payments-api.verifiers`. **That list ships empty**, so a deployment that opts this group in without writing a verifier down records nothing at all. This package verifies nothing; it insists the statement is made, and made from a list somebody wrote on purpose."
+          },
+          "occurred_at": {
+            "type": "string",
+            "description": "When the provider says it happened. Omit it and the module records now; send it and a settlement file cut by date reconciles against the day money moved rather than the day the callback arrived.",
+            "format": "date-time"
+          }
+        }
+      },
+      "RefundRequest": {
+        "type": "object",
+        "description": "Write down that money went back. `source` and `source_reference` are how this row names the decision that caused it — the module holding that decision keeps its own total of what it agreed, and this holds what actually left. Two answers to two different questions, which is the point.\n\n**No field here binds a card number, and none ever will.** Tokenisation happens between a client and a provider; what reaches a server is a token. A surface that accepted one in order to refuse it would already have logged it and dragged the host into PCI scope.",
+        "additionalProperties": false,
+        "required": [
+          "provider_reference",
+          "verified_by"
+        ],
+        "properties": {
+          "amount_minor": {
+            "type": "integer",
+            "description": "An integer count of the currency's smallest unit. Send this or `amount_decimal`, never both — a body carrying both is a caller that has not decided which number it means.",
+            "minimum": 1
+          },
+          "amount_decimal": {
+            "type": "string",
+            "description": "The same amount as a decimal string, converted by string arithmetic: split on the point, pad the fraction to the currency's exponent, concatenate. No float is ever constructed, so nothing is lost. A value more precise than the currency is refused rather than rounded.",
+            "pattern": "^\\d+(?:\\.\\d+)?$",
+            "examples": [
+              "19.99"
+            ]
+          },
+          "provider_reference": {
+            "type": "string",
+            "description": "The provider's own reference for the movement. Opaque, never parsed, and **no whitespace** — a sentence typed into a reference is a sentence in an accounting export.",
+            "maxLength": 191,
+            "pattern": "^[A-Za-z0-9_.:\\/-]+$"
+          },
+          "verified_by": {
+            "type": "string",
+            "description": "The check that admitted this report, from the list in `payments-api.verifiers`. **That list ships empty**, so a deployment that opts this group in without writing a verifier down records nothing at all. This package verifies nothing; it insists the statement is made, and made from a list somebody wrote on purpose."
+          },
+          "currency": {
+            "type": "string",
+            "description": "The payment's own currency. Sending a different one is refused rather than converted: a rate is a price with a date and a source, and inventing one puts a made-up number on somebody's statement.",
+            "minLength": 3,
+            "maxLength": 3
+          },
+          "occurred_at": {
+            "type": "string",
+            "description": "When the provider says it happened. Omit it and the module records now; send it and a settlement file cut by date reconciles against the day money moved rather than the day the callback arrived.",
+            "format": "date-time"
+          },
+          "source": {
+            "type": "string",
+            "description": "The decision this movement carries out — a return, a chargeback, a goodwill credit. A short slug the host chooses and nothing here interprets.",
+            "maxLength": 32,
+            "pattern": "^[a-z0-9]+(?:[-_.][a-z0-9]+)*$"
+          },
+          "source_reference": {
+            "type": "string",
+            "description": "Whatever the system holding that decision calls the row.",
+            "maxLength": 191,
+            "pattern": "^[A-Za-z0-9_.:\\/-]+$"
+          }
+        }
+      },
+      "FailureRequest": {
+        "type": "object",
+        "description": "Write down that an attempt went wrong, and which of the two opposite ways. **The provider's own sentence is not accepted here**: it is third-party free text arriving over HTTP, on the one module where a reference, a code and a message all come from a provider and all end up in a log. The code is a slug and carries the meaning.\n\n**No field here binds a card number, and none ever will.** Tokenisation happens between a client and a provider; what reaches a server is a token. A surface that accepted one in order to refuse it would already have logged it and dragged the host into PCI scope.",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "code"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/FailureKind"
+          },
+          "code": {
+            "type": "string",
+            "description": "A lowercase slug. It travels onto an event and into a group-by, so it is constrained rather than free; one that will not parse is refused rather than treated as absent.",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9._-]*$"
+          },
+          "retry_after_seconds": {
+            "type": "integer",
+            "description": "How long a gateway that did not answer should be left alone. Only meaningful with `unavailable`. Omitted, the payment is immediately retryable, which is the honest default for a module that cannot see the gateway. Any successful movement clears it.",
+            "minimum": 1,
+            "maximum": 86400
+          }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "The module's own words wherever the refusal is the module's. Nothing here rewrites them, and no client should match on them: the status is the contract."
+          }
+        }
+      }
+    },
+    "responses": {
+      "Unauthenticated": {
+        "description": "No actor. Every operation resolves one itself, so this is answered even by a deployment that configured no guard.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "The credential is the problem: a missing scope, an ability the deployment has not granted, or a shopper the host resolved nothing for. It names no payment, so it confirms nothing about one.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "The one answer to every miss — no such payment, somebody else's, or another team's. Identical in status and in body, so a guess learns nothing from having been wrong.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "The request is fine and the resource refuses it, and nothing in the body would fix that: a move the machine does not have, a hold that has already lapsed, a hold that has not lapsed yet, a void against money that has moved, a refund against money that never did. The last two each name the operation the caller actually wanted.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "Unprocessable": {
+        "description": "The request is well-formed and the rules say no, and a different body would be accepted: more than is held, an amount in a currency this payment is not in, a verifier the deployment has not written down, an amount more precise than its currency.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "TooManyRequests": {
+        "description": "The limiter. On this API it is a security control rather than a capacity one: identical answers make guessing a reference uninformative, and this is what makes it slow.",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "Declined": {
+        "description": "**Permanent.** A provider gave an answer and the answer was no; the payment is finished. Do not retry it — open another. This is not a 409, because the state is not the problem, and it is not a 503, because waiting will not help.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "GatewayUnavailable": {
+        "description": "**Transient, and the payment has not moved.** A provider gave no answer at all, so nothing is known about that attempt — it may well have succeeded on the far side, and settling it would abandon a payment the shopper has already been charged for. `Retry-After` carries the module's own cool-off. A 4xx here would tell a client its request was wrong; it was not.",
+        "headers": {
+          "Retry-After": {
+            "description": "Seconds until the module will accept another attempt on this payment.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "AlreadyRecorded": {
+        "description": "**A redelivered callback, and answered as a success on purpose.** The provider reference on this body is already recorded against this payment for this kind of movement, so nothing needed doing. Providers redeliver, sometimes for days, and they stop when they get a 2xx: answering 409 would have every already-handled capture retried until the provider gave up. `duplicate` is `true` so an integration can tell a replay from a first delivery without parsing a sentence, and `data` is the payment as it now stands, so a caller that lost a race sees the winner's work.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "data",
+                "duplicate",
+                "message"
+              ],
+              "properties": {
+                "data": {
+                  "$ref": "#/components/schemas/Payment"
+                },
+                "duplicate": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
