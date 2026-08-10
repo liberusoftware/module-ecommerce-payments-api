@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schemas.liberu.dev/module/v1.json",
+  "name": "ecommerce-payments-api",
+  "display_name": "Ecommerce Payments API",
+  "description": "Optional HTTP presentation for the Payments module. A shopper surface that reads a payment and can cause nothing at all, an operator surface over the queue and the expiry sweep, and a machine surface that records what a provider said — with refunds behind a grant the operator token does not carry. No payment is opened here, no card number is bound anywhere, and a redelivered callback is answered the way a provider expects.",
+  "version": "0.1.0",
+  "category": "adapter",
+  "provider": "Liberu\\Ecommerce\\Payments\\Api\\PaymentsApiServiceProvider",
+  "requires": {
+    "php": "^8.5",
+    "laravel": "^13.0",
+    "packages": {
+      "liberusoftware/ecommerce-payments": "^0.1"
+    }
+  },
+  "capabilities": [
+    "ecommerce.payments.api"
+  ],
+  "default_enabled": false,
+  "features": [
+    "A shopper surface with no write scope at all",
+    "Authorising, capturing, voiding, refunding and recording a failure each refused to a shopper by name",
+    "Recording a movement is a machine grant, not an operator one",
+    "Refunds are a third grant that the operator token does not carry",
+    "No ingress a provider can post to, and the reasoning written down",
+    "Every movement names a verifier from a host allow-list that ships empty",
+    "No request schema binds a card number, and a test asserts it",
+    "A decline is 402 and permanent; a gateway that did not answer is 503 with Retry-After",
+    "A transient failure leaves the payment exactly where it was",
+    "A redelivered provider reference is answered 200, not 409",
+    "A void and a refund refuse each other by name, and each names the other",
+    "No payment can be opened over HTTP, because the module publishes no such ability",
+    "Amounts as minor units or as a decimal string, converted without a float",
+    "Money published as minor, currency, exponent and a decimal string",
+    "Opaque references in every URL, and every failed lookup answered identically",
+    "Per-group route opt-in",
+    "OpenAPI 3.1 specification fragment held against the registered routes",
+    "Per-operation token scopes derived from the route name",
+    "Configurable rate limiting",
+    "Structured operation logging that records no reference and nothing from a body"
+  ]
+}
